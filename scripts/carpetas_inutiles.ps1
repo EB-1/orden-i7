@@ -45,9 +45,10 @@ function Add-Dato([string]$d, [long]$len, [bool]$soft, [bool]$inst, [string]$nom
 }
 foreach ($top in Get-ChildItem -LiteralPath $Raiz -Directory -Force) {
   if ($excluirRaiz -contains $top.Name) { continue }
-  Get-ChildItem -LiteralPath $top.FullName -Recurse -File -Force | ForEach-Object {
+  # prefijo \\?\ para que tambien lea las rutas de mas de 260 caracteres
+  Get-ChildItem -LiteralPath ('\\?\' + $top.FullName) -Recurse -File -Force | ForEach-Object {
     $e = $_.Extension.ToLower()
-    Add-Dato $_.DirectoryName $_.Length ($extSoft -contains $e) ($extInstalador -contains $e) $_.Name
+    Add-Dato ($_.DirectoryName -replace '^\\\\\?\\', '') $_.Length ($extSoft -contains $e) ($extInstalador -contains $e) $_.Name
   }
 }
 Write-Host 'Carpetas analizadas:' $dirs.Count
