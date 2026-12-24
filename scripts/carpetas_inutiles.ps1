@@ -7,13 +7,13 @@ param([string]$Raiz = 'D:\', [int]$MinMB = 20)
 
 $ErrorActionPreference = 'SilentlyContinue'
 $salida = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Revisar carpetas inutiles'
-$excluirRaiz = @('$RECYCLE.BIN', 'System Volume Information', 'found.000', '@eaDir', '@tmp')
+$excluirRaiz = @('$RECYCLE.BIN', 'System Volume Information', 'found.000', '@eaDir', '@tmp', 'SteamLibrary')
 
 # Extensiones de software / librerias / archivos que no son documentos del usuario
 $extSoft = @('.dll','.jar','.class','.exe','.msi','.sys','.ocx','.so','.pyc','.pyd','.lib','.pdb','.cab','.inf',
-  '.js','.css','.map','.h','.hpp','.c','.cpp','.cs','.o','.obj','.java','.php','.py','.rb','.xsd','.dtd','.tld',
-  '.manifest','.mui','.cat','.drv','.bpl','.vxd','.ax','.tlb','.node','.ts','.mjs','.properties','.xml','.html','.htm','.gif','.ico')
-$extInstalador = @('.exe','.msi','.iso','.dmg','.pkg','.img','.cab','.msu','.apk','.zip','.rar','.7z')
+  '.h','.hpp','.c','.cpp','.cs','.o','.java','.php','.py','.rb','.tld','.manifest','.mui','.cat','.drv','.bpl','.vxd','.ax','.tlb','.node')
+$extInstalador = @('.exe','.msi','.iso','.dmg','.pkg','.img','.cab','.msu','.apk')
+$extComprimido = @('.zip','.rar','.7z')
 
 # Nombres de carpeta que casi siempre son descartables / regenerables
 $nombres = [ordered]@{
@@ -31,13 +31,15 @@ $nombres = [ordered]@{
 }
 
 Write-Host 'Leyendo archivos de' $Raiz '...'
-$dirs = @{}   # ruta -> [size, count, softCount, instSize, ejemplos(List)]
-function Add-Dato([string]$d, [long]$len, [bool]$soft, [bool]$inst, [string]$nom) {
+$dirs = @{}   # ruta -> [size, count, softCount, instaladorBytes, ejemplos(List), comprimidoBytes, comprimidoYaDescomprimidoBytes]
+# $tipo: 0 normal, 1 instalador, 2 comprimido, 3 comprimido que ya tiene al lado una carpeta con el mismo nombre
+function Add-Dato([string]$d, [long]$len, [bool]$soft, [int]$tipo, [string]$nom) {
   while ($d) {
     $x = $dirs[$d]
-    if (-not $x) { $x = @(0L, 0, 0, 0L, (New-Object System.Collections.Generic.List[string])); $dirs[$d] = $x }
-    $x[0] += $len; $x[1]++; if ($soft) { $x[2]++ }; if ($inst) { $x[3] += $len }
-    if ($x[4].Count -lt 4) { $x[4].Add($nom) }
+    if (-not $x) { $x = @(0L, 0, 0, 0L, (New-Object System.Collections.Generic.List[string]), 0L, 0L); $dirs[$d] = $x }
+    $x[0] += $len; $x[1]++; if ($soft) { $x[2]++ }
+    if ($tipo -eq 1) { $x[3] += $len } elseif ($tipo -ge 2) { $x[5] += $len; if ($tipo -eq 3) { $x[6] += $len } }
+    if ($x[4].Count -lt 4 -and ($tipo -gt 0 -or $soft -or $len -gt 1MB)) { $x[4].Add($nom) }
     $p = [IO.Path]::GetDirectoryName($d)
     if (-not $p -or $p -eq $d -or $p.Length -le 3) { break }
     $d = $p
@@ -48,7 +50,10 @@ foreach ($top in Get-ChildItem -LiteralPath $Raiz -Directory -Force) {
   # prefijo \\?\ para que tambien lea las rutas de mas de 260 caracteres
   Get-ChildItem -LiteralPath ('\\?\' + $top.FullName) -Recurse -File -Force | ForEach-Object {
     $e = $_.Extension.ToLower()
-    Add-Dato ($_.DirectoryName -replace '^\\\\\?\\', '') $_.Length ($extSoft -contains $e) ($extInstalador -contains $e) $_.Name
+    $tipo = 0
+    if ($extInstalador -contains $e) { $tipo = 1 }
+    elseif ($extComprimido -contains $e) { $tipo = 2; if (Test-Path -LiteralPath (Join-Path $_.DirectoryName $_.BaseName) -PathType Container) { $tipo = 3 } }
+    Add-Dato ($_.DirectoryName -replace '^\\\\\?\\', '') $_.Length ($extSoft -contains $e) $tipo $_.Name
   }
 }
 Write-Host 'Carpetas analizadas:' $dirs.Count
@@ -68,8 +73,9 @@ foreach ($d in ($dirs.Keys | Sort-Object { $_.Length })) {
   $motivo = $null
   if ($nombres.Contains($leaf) -and ($mb -ge 1 -or $leaf -like '.*' -or $leaf -eq '__MACOSX')) { $motivo = $nombres[$leaf] }
   elseif ($mb -ge $MinMB -and $x[1] -ge 20 -and ($x[2] / $x[1]) -ge 0.7) { $motivo = 'Programa o librerias (no parecen documentos tuyos)' }
-  elseif ($mb -ge 100 -and ($x[3] / [double]$x[0]) -ge 0.7) { $motivo = 'Instaladores / comprimidos' }
-  elseif ($d.Length -gt 200 -and $mb -ge 1 -and $x[1] -ge 20) { $motivo = 'Ruta larguisima (suele ser software dentro de un proyecto)' }
+  elseif ($mb -ge 50 -and ($x[3] / [double]$x[0]) -ge 0.7) { $motivo = 'Instaladores de programas (.exe/.msi/.iso): casi siempre se pueden bajar de nuevo' }
+  elseif ($mb -ge 20 -and ($x[6] / [double]$x[0]) -ge 0.7) { $motivo = 'ZIP/RAR que YA ESTAN DESCOMPRIMIDOS al lado (el comprimido sobra)' }
+  elseif ($mb -ge 100 -and (($x[3] + $x[5]) / [double]$x[0]) -ge 0.7) { $motivo = 'Comprimidos (.zip/.rar) e instaladores: revisar si se necesitan' }
   if ($motivo) {
     $cand.Add([pscustomobject]@{ Ruta = $d; Motivo = $motivo; MB = [Math]::Round($mb, 1); Archivos = $x[1]; Ejemplos = ($x[4] -join ', ') })
     $tomadas[$d] = $true
